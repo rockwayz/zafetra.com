@@ -102,10 +102,31 @@ async function check(browser) {
     assert.deepEqual(result[1], Array(3).fill('translate(1180px, 90px)'),
                      'The light must return with the cursor on the first sample');
   }
+  // The motto is the only spark emitter. Exercise the real hit target and
+  // confirm that the transparent surface cannot intercept text selection.
+  const motto = page.locator('.motto');
+  const box = await motto.boundingBox();
+  const y = box.y + box.height / 2;
+  assert.equal(await motto.locator('canvas').count(), 0);
+  await host.mouse.move(box.x + 2, y);
+  await host.mouse.move(box.x + box.width - 4, y, { steps: 14 });
+  await page.waitForFunction(() => document.querySelector('.motto.illuminated canvas'),
+                             null, { timeout: 3000 });
+  assert.deepEqual(await motto.boundingBox(), box);
+  const dustVisible = () => motto.locator('canvas').evaluate(c =>
+    c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some(v => v > 0));
+  assert.equal(await dustVisible(), true);
+  assert.equal(await motto.locator('canvas').evaluate(c => getComputedStyle(c).pointerEvents), 'none');
+  await host.mouse.move(60, 70);
+  await host.waitForTimeout(1650);
+  assert.equal(await dustVisible(), false);
+  assert.equal(await motto.evaluate(el => el.classList.contains('illuminated')), false);
   await host.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => !document.documentElement.classList.contains('has-orb'));
   assert.equal(await page.locator('main').evaluate(el => getComputedStyle(el).cursor), 'auto');
   assert.equal(await page.locator('.ghost-wrap').first().evaluate(el => el.style.willChange), '');
+  await host.mouse.move(box.x + box.width / 2, y);
+  assert.equal(await motto.evaluate(el => el.classList.contains('illuminated')), false);
   await host.emulateMedia({ reducedMotion: 'no-preference' });
   await host.mouse.move(320, 185);
   await page.waitForFunction(() => document.querySelector('#reveal').style.opacity === '1',

@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-sAmNN+aWXhmkX0ekZozLluvjmEWORF9LHFze32BDybQ='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-Miwk9rYWQozGZ/RYzqi5yxTzqdvkLyvqXZakfcQ7qYg='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-IyfZ6+vnOzVp3ExrcxQtIES+xh71Ub1840HOljY9d8g='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -676,6 +676,29 @@ main { min-height: 100vh; min-height: 100svh; position: relative; overflow: hidd
   text-shadow: 0 0 6px rgba(4, 4, 4, 1), 0 0 14px rgba(4, 4, 4, 0.95),
                0 0 28px rgba(4, 4, 4, 0.8);
   animation: fadein 1.4s var(--ease-out) 0.6s both; }
+/* Keep the passage through the motto local to the line itself. */
+.motto canvas {
+  position: absolute; pointer-events: none; z-index: -1;
+  left: -96px; top: -108px;
+  width: calc(100% + 192px); height: calc(100% + 216px);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .motto::before {
+    content: ''; position: absolute; inset: -70px -85px; pointer-events: none; z-index: -2;
+    background: radial-gradient(ellipse, #050404fa 0%, #060508e6 47%, #06050700 73%);
+    opacity: 0; transition: opacity .85s ease-out;
+  }
+  .motto.illuminated::before { opacity: 1; transition-duration: .15s; }
+  .motto { transition: color .85s ease-out, text-shadow .9s ease-out; }
+  .motto.illuminated {
+    color: #ffefd0;
+    text-shadow: 0 0 4px #130b06, 0 0 12px #ffa54091, 0 0 28px #ed942562;
+    transition-duration: .18s, .28s;
+  }
+}
+@media print, (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .motto canvas { display: none; }
+}
 /* The typewriter tagline. position:absolute here is LOAD-BEARING, not styling:
    .card is width:max-content and its right edge is what pins the mark, so a
    tagline in normal flow that ever measured wider than the wordmark would widen
@@ -2340,6 +2363,214 @@ try { (function () {
     }
   } catch (e2) {}
 }
+
+// Starglow lives in a small transparent strip around the original text.
+// The canvas never receives input, changes line layout, or drives the torch.
+(function mottoLight() {
+  var line = document.querySelector('.motto');
+  if (!line) return;
+  var reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  var forced = matchMedia('(forced-colors: active)');
+  var canvas, ctx, haze, pin, glint, pearl, bounds, width, height;
+  var motes = [], path = [], frame = 0, inside = false, last = null;
+  var glowUntil = 0, lastFlare = -Infinity, sweepStart = null;
+  var TAU = Math.PI * 2;
+
+  // Rasterize the light profiles only once. The animation uses small additive
+  // stamps, with no full-field filters, per-particle DOM or shadow blurs.
+  function sprite(kind) {
+    var c = document.createElement('canvas');
+    c.width = c.height = 96;
+    var pen = c.getContext('2d');
+    pen.translate(48, 48);
+    var fill = pen.createRadialGradient(0, 0, 0, 0, 0, 48);
+    var colors = kind === 'haze' ? ['#ffb652aa','#ff982955','#f58b2119'] :
+                 kind === 'pearl' ? ['#ffffff','#fff9ebda','#ffeca641'] :
+                 ['#fffbe7','#ffd487bd','#ff981f27'];
+    fill.addColorStop(0, colors[0]);
+    fill.addColorStop(.16, colors[1]);
+    fill.addColorStop(.44, colors[2]);
+    fill.addColorStop(1, '#f68d1800');
+    pen.fillStyle = fill;
+    pen.fillRect(-48, -48, 96, 96);
+    if (kind === 'star') {
+      pen.fillStyle = '#fff8dc';
+      pen.beginPath();
+      pen.moveTo(0, -47);
+      pen.bezierCurveTo(2, -4, 3, -3, 34, 0);
+      pen.bezierCurveTo(3, 3, 2, 4, 0, 47);
+      pen.bezierCurveTo(-2, 4, -3, 3, -34, 0);
+      pen.bezierCurveTo(-3, -3, -2, -4, 0, -47);
+      pen.fill();
+    }
+    return c;
+  }
+  function reset() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0; inside = false; last = sweepStart = null;
+    path.length = motes.length = 0;
+    glowUntil = 0;
+    if (ctx) ctx.clearRect(0, 0, width, height);
+    line.classList.remove('illuminated');
+  }
+  function layout() {
+    reset();
+    bounds = line.getBoundingClientRect();
+    width = bounds.width + 192; height = bounds.height + 216;
+    if (!canvas) return;
+    var d = Math.min(devicePixelRatio || 1, 2, 1800 / width, 768 / height);
+    canvas.width = Math.round(width * d);
+    canvas.height = Math.round(height * d);
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+  }
+  function prepare() {
+    canvas = document.createElement('canvas');
+    ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    canvas.setAttribute('aria-hidden', 'true');
+    line.appendChild(canvas);
+    haze = sprite('haze'); pin = sprite('pin');
+    glint = sprite('star'); pearl = sprite('pearl');
+    layout();
+    return true;
+  }
+  function stamp(image, x, y, w, h, alpha) {
+    ctx.globalAlpha = Math.min(1, Math.max(0, alpha));
+    ctx.drawImage(image, x - w / 2, y - h / 2, w, h);
+  }
+  function star(x, y, diameter, angle, alpha) {
+    ctx.save();
+    ctx.translate(x, y); ctx.rotate(angle);
+    stamp(glint, 0, 0, diameter, diameter, alpha);
+    ctx.restore();
+  }
+  function sprinkle(x, y, now, drift, flare) {
+    if (motes.length >= 220) motes.shift();
+    var q = Math.random(), ray = q < .11;
+    var vx = (Math.random() - .5) * (flare ? 110 : 52) + drift;
+    var vy = (Math.random() - .65) * (flare ? 134 : 96);
+    motes.push({
+      x: x, y: y, start: now, vx: vx, vy: vy, phase: Math.random() * TAU,
+      age: 660 + Math.random() * 760, ray: ray, white: q > .73,
+      size: ray ? 10 + Math.random() * 13 : 2.6 + Math.random() * 5.7
+    });
+  }
+  function draw(now) {
+    frame = 0;
+    ctx.clearRect(0, 0, width, height);
+    while (path.length && now - path[0].t > 690) path.shift();
+    // Three fine strands spread apart and evaporate behind the moving point.
+    var prevX, prevY, i, j, x, y, t;
+    for (j = -1; j <= 1; j++) {
+      for (i = 0; i < path.length; i++) {
+        var point = path[i];
+        t = Math.max(0, (now - point.t) / 690);
+        x = point.x;
+        y = point.y + Math.sin(x * .044 + t * 3 + j * 1.8) * (2 + t * 6) + j * t * 10 - 6 * t;
+        if (i && !point.begin) {
+          ctx.beginPath(); ctx.moveTo(prevX, prevY); ctx.lineTo(x, y);
+          ctx.strokeStyle = j ? '#ffaf55' : '#ffe6a9';
+          ctx.lineWidth = j ? .65 : 1.15;
+          ctx.globalAlpha = (j ? .38 : .82) * (1 - t) * (1 - t);
+          ctx.stroke();
+        }
+        prevX = x; prevY = y;
+      }
+    }
+    var keep = 0;
+    for (i = 0; i < motes.length; i++) {
+      var p = motes[i];
+      t = Math.max(0, (now - p.start) / p.age);
+      if (t >= 1) continue;
+      motes[keep++] = p;
+      var seconds = t * p.age / 1000;
+      var drag = (1 - Math.exp(-2.2 * seconds)) / 2.2;
+      x = p.x + p.vx * drag + Math.sin(5 * t + p.phase) * t * 7;
+      y = p.y + p.vy * seconds + 23 * seconds * seconds;
+      var twinkle = .5 + .5 * Math.cos(p.phase + t * 11);
+      var fade = (1 - t) * (.5 + .62 * twinkle);
+      var size = p.size * (1 - t * .48);
+      if (p.ray) star(x, y, size * (.52 + .62 * twinkle), .24 * Math.sin(p.phase + 4 * t), fade);
+      else stamp(p.white ? pearl : pin, x, y, size, size, fade);
+    }
+    motes.length = keep;
+    if (last && now < glowUntil) {
+      var a = Math.min(1, (glowUntil - now) / 430);
+      stamp(haze, last.x, last.y, 144, 61, a * .65);
+      stamp(pin, last.x, last.y, 95, 3, a * .77);
+      star(last.x, last.y, 25 + 3 * Math.cos(now / 127), .11, a);
+    } else {
+      if (!inside) line.classList.remove('illuminated');
+    }
+    if (keep || path.length || now < glowUntil) frame = requestAnimationFrame(draw);
+    else { ctx.clearRect(0, 0, width, height); last = null; }
+  }
+  function trace(e) {
+    if (!bounds || document.hidden || reduce.matches || forced.matches || !e.isPrimary) return;
+    var dx = e.clientX - bounds.left, dy = e.clientY - bounds.top;
+    var touch = e.pointerType === 'touch';
+    var margin = touch ? 24 : 13;
+    if (dx < -margin || dx > bounds.width + margin || dy < -margin || dy > bounds.height + margin) {
+      if (inside && !frame) line.classList.remove('illuminated');
+      inside = false;
+      return;
+    }
+    if (!canvas && !prepare()) return;
+    if (!ctx) return;
+    var now = performance.now(), x = 96 + dx;
+    // Keep the bright core below the glyphs so the sentence stays readable.
+    var y = 108 + bounds.height + 3 + (dy - bounds.height / 2) * .38;
+    var first = !inside || !last || now - last.t > 140;
+    var dist = first ? 0 : Math.hypot(x - last.x, y - last.y);
+    if (!first && dist < 1.2) return;
+    if (first) sweepStart = x;
+    inside = true;
+    var steps = Math.max(1, Math.min(54, Math.ceil(dist / 2.7)));
+    for (var i = 1; i <= steps; i++) {
+      var k = i / steps;
+      var px = first ? x : last.x + (x - last.x) * k;
+      var py = first ? y : last.y + (y - last.y) * k;
+      if (path.length >= 132) path.shift();
+      path.push({ x: px, y: py, t: now, begin: first });
+      sprinkle(px, py, now, first ? 0 : Math.sign(x - last.x) * 9, false);
+    }
+    if (first) {
+      for (var j = 0; j < 14; j++) sprinkle(x, y, now, 0, true);
+    } else if (Math.abs(x - sweepStart) > bounds.width * .72 && now - lastFlare > 1600) {
+      // A full sweep sends one last scattering of dust back along the line.
+      for (var s = 0; s < 28; s++) sprinkle(x + (sweepStart - x) * Math.random(), y, now, 0, true);
+      lastFlare = now; sweepStart = x;
+    }
+    last = { x: x, y: y, t: now };
+    glowUntil = now + 615;
+    if (!line.classList.contains('illuminated')) line.classList.add('illuminated');
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+  layout();
+  window.addEventListener('load', layout);
+  window.addEventListener('resize', layout);
+  if (document.fonts) document.fonts.ready.then(layout);
+  window.addEventListener('pointermove', trace, { passive: true });
+  window.addEventListener('pointerdown', trace, { passive: true });
+  document.documentElement.addEventListener('pointerleave', function (e) {
+    if (e.pointerType === 'touch') { inside = false; return; }
+    reset();
+  });
+  window.addEventListener('pointerup', function (e) {
+    if (e.pointerType === 'touch') {
+      inside = false;
+      if (!frame) line.classList.remove('illuminated');
+    }
+  });
+  window.addEventListener('pointercancel', reset);
+  window.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', reset);
+  if (reduce.addEventListener) {
+    reduce.addEventListener('change', reset);
+    forced.addEventListener('change', reset);
+  }
+})();
 
 // Keep the typewriter independent of the pointer effects and their gates.
 (function () {
