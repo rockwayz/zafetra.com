@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-e/sgXMUHdZIonu+au28NiaDy6IyVlURXuO873S4Z4cg='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-u8vTObDV0IgRNAn4N7e5GUU1cuPFPtAf24ovPpM9zWk='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -1881,7 +1881,8 @@ try { (function () {
     if (ambientCore) { ambientCore.style.willChange = ''; coreWanted = false; }
   }
   function applyGates() {
-    if (fineQ.matches && !reduceQ.matches && !fcQ.matches) enableEffects(); else disableEffects();
+    if (fineQ.matches && !reduceQ.matches && !fcQ.matches) enableEffects();
+    else if (effectsOn) disableEffects();
   }
   applyGates();
   if (fineQ.addEventListener) {
@@ -2159,6 +2160,9 @@ try { (function () {
   var onCard = false, tracking = false;
   function paintOrb() { orb.style.opacity = (tracking && !onCard) ? '1' : '0'; }
   window.addEventListener('pointermove', function (e) {
+    // Chrome can deliver the first move before the media change event in
+    // the same frame. Its updated match is already readable at that point.
+    if (!effectsOn) applyGates();
     if (!effectsOn) return;
     tx = e.clientX; ty = e.clientY;
     // cold start ONLY: nothing is on screen yet, so placing the damped point on

@@ -66,6 +66,10 @@ async function check(browser) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => !document.documentElement.classList.contains('has-orb'));
   assert.equal(await page.locator('main').evaluate(el => getComputedStyle(el).cursor), 'auto');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.mouse.move(320, 185);
+  await page.waitForFunction(() => document.querySelector('#reveal').style.opacity === '1',
+                             null, { timeout: 4500 });
   assert.deepEqual(errors, []);
 }
 
