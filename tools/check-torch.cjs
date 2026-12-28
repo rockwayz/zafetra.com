@@ -7,22 +7,28 @@ const assert = require('node:assert/strict');
 async function check(browser) {
   const root = path.resolve(__dirname, '..');
   const index = process.argv[2] || path.join(root, 'index.html');
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const host = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  await page.route('**/*', route => {
+  host.on('pageerror', e => errors.push(e.message));
+  await host.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== 'https://zafetra.test') return route.abort();
+    if (url.pathname === '/fixture') return route.fulfill({
+      contentType: 'text/html',
+      body: '<style>body{margin:0}iframe{border:none;margin:20px}</style>' +
+            '<iframe name="site" src="/" width="1240" height="760"></iframe>'
+    });
     if (url.pathname === '/') return route.fulfill({ path: index });
     if (!/^\/(assets\/asset-\d+\.woff2|favicon\.ico)$/.test(url.pathname)) return route.abort();
     return route.fulfill({ path: path.join(root, url.pathname) });
   });
-  await page.addInitScript(() => {
+  await host.addInitScript(() => {
     // Force the rare order in which the pointer reaches the page before the clone.
     window.requestIdleCallback = fn => { window.finishClone = fn; };
   });
-  await page.goto('https://zafetra.test/');
-  await page.mouse.move(90, 90);
+  await host.goto('https://zafetra.test/fixture');
+  const page = host.frame({ name: 'site' });
+  await host.mouse.move(90, 90);
   await page.waitForFunction(() => document.querySelector('#torch').style.opacity === '1');
   const late = await page.evaluate(() => {
     window.finishClone();
@@ -59,15 +65,49 @@ async function check(browser) {
   assert.deepEqual(late, ['1', '1'], 'Late color layer must follow the active torch');
   assert.deepEqual(active, ['transform', 'transform', 'transform'], 'Leave timer fired during a sweep');
   assert.deepEqual(blur, ['auto', false], 'Native cursor or pressed state lost on blur');
-  await page.waitForFunction(() => !document.querySelector('.ghost-wrap').style.willChange,
-                             null, { timeout: 4500 });
-  await page.mouse.move(275, 155);
-  await page.waitForFunction(() => document.querySelector('#orb').style.opacity === '1');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  // Cross a real viewport boundary. Unlike blur, crossing the frame
+  // generates trusted browser pointer events, including pointerover.
+  await host.mouse.move(100, 110);
+  await page.evaluate(() => {
+    window.boundaries = [];
+    for (const type of ['pointerleave', 'pointerenter']) {
+      document.documentElement.addEventListener(type, event => {
+        if (event.isTrusted) window.boundaries.push(type);
+      });
+    }
+  });
+  for (const gap of [0, 2100]) {
+    await host.mouse.move(24, 110);
+    await host.mouse.move(5, 110);
+    await host.mouse.move(5, 5);
+    await host.mouse.move(1200, 5);
+    // Stay outside past the previous 1.5 s release point on the second run.
+    if (gap) await host.waitForTimeout(gap);
+    const outside = await page.evaluate(() => [
+      document.querySelector('#orb').style.opacity,
+      document.querySelector('#torch').style.opacity,
+      getComputedStyle(document.querySelector('main')).cursor,
+      ...Array.from(document.querySelectorAll('.ghost-wrap'), el => el.style.willChange)
+    ]);
+    await page.evaluate(() => {
+      window.addEventListener('pointermove', () => {
+        const transform = id => document.querySelector(id).style.transform;
+        window.entry = ['#orb', '#torch', '#feather'].map(transform);
+      }, { once: true });
+    });
+    await host.mouse.move(1200, 110);
+    const result = await page.evaluate(() => [window.boundaries.splice(0), window.entry]);
+    assert.deepEqual(result[0], ['pointerleave', 'pointerenter']);
+    assert.deepEqual(outside, ['0', '0', 'auto', 'transform', 'transform']);
+    assert.deepEqual(result[1], Array(3).fill('translate(1180px, 90px)'),
+                     'The light must return with the cursor on the first sample');
+  }
+  await host.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => !document.documentElement.classList.contains('has-orb'));
   assert.equal(await page.locator('main').evaluate(el => getComputedStyle(el).cursor), 'auto');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.mouse.move(320, 185);
+  assert.equal(await page.locator('.ghost-wrap').first().evaluate(el => el.style.willChange), '');
+  await host.emulateMedia({ reducedMotion: 'no-preference' });
+  await host.mouse.move(320, 185);
   await page.waitForFunction(() => document.querySelector('#reveal').style.opacity === '1',
                              null, { timeout: 4500 });
   assert.deepEqual(errors, []);

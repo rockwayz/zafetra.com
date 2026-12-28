@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-u8vTObDV0IgRNAn4N7e5GUU1cuPFPtAf24ovPpM9zWk='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-sAmNN+aWXhmkX0ekZozLluvjmEWORF9LHFze32BDybQ='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -1395,11 +1395,7 @@ try { (function () {
   // torch. Migrating the family does not change this gate's value, so the set
   // of devices that reach the effects at all is exactly as before.
   //
-  // The measured cost of accepting every pointerType: on a hybrid, a finger
-  // tap ends with pointerleave (the spec fires it on lift, since a touch
-  // pointer ceases to exist), so the torch fades even though the mouse cursor
-  // never left. It re-lights on the next move, and hideOrb deliberately leaves
-  // cx/cy alone, so it eases back rather than teleporting.
+  // A new visit to the viewport starts a new light trail.
   var fineQ = window.matchMedia('(hover: hover) and (pointer: fine)');
   var reduceQ = window.matchMedia('(prefers-reduced-motion: reduce)');
   var fcQ = window.matchMedia('(forced-colors: active)');
@@ -1411,88 +1407,18 @@ try { (function () {
   // document.querySelector would be a coin flip between them. Scoping to
   // ghostWrap is the same scoping the wave's own node list uses.
   var ambientCore = ghostWrap && ghostWrap.querySelector('.ghost.core');
-  var coreWanted = false;   // set once by buildLit()'s pre-raster; never cleared
+  var coreWanted = false;   // claim the core after the first paint of each visible session
   var speed = { v: 0 };
-  var lastPointerAt = 0;   // wall clock, for the promotion failsafe below
+  var lastPointerAt = 0;   // wall clock for the stillness gate
   var effectsOn = false;
   var lit = null, reveal = null, litWrap = null, feather = null;
 
-  // ---- layer promotion --------------------------------------------------
-  // `will-change: transform` is a standing request for a GPU texture, and both
-  // managed elements — the ambient field wrapper and the torch clone's wrapper
-  // — are full-viewport layers, so the choice is a real one with no free
-  // option:
-  //   held statically (what this was) the texture is retained for the life of
-  //     the page whether or not anything ever moves;
-  //   dropped the instant the pointer settles, every new sweep re-promotes both
-  //     full-viewport layers at exactly the moment the frame budget is tightest.
-  // So the promotion outlives the run instead: set when a run starts, released
-  // only if nothing has moved for RELEASE_MS after it settles, and the pending
-  // release is cancelled the moment motion resumes — a release that lands on a
-  // sweep already in flight is the failure this is built to avoid.
-  //
-  // RELEASE_MS is the pointer-stillness the release waits for, and it is also
-  // the FAILSAFE's window — see the wave loop, which force-releases when the
-  // pointer has been still this long and the wave has healed, so a stalled
-  // settle can no longer pin the textures for the session.
-  //
-  // 3000 is still a chosen number, but the latency it produces is now measured.
-  // The failsafe also waits for the wave to stop writing, and one sweep runs
-  // ~3.5s, so the textures actually come back ~4.2s after the last pointer
-  // event rather than 3.0s — headed, N=3: 4177 / 4177 / 4256ms. Raise it if
-  // re-sweeping after a pause hitches; lower it to hand the texture back
-  // sooner, but below ~3.5s nothing moves, because it is the sweep and not this
-  // number that the release is waiting on.
-  //
-  // KNOWN AND ACCEPTED: the release lands 308-325ms BEFORE the wave's final
-  // heal writes (heal completes at 4485 / 4520 / 4581ms against the release
-  // times above), so that last handful of writes rasterizes unpromoted. It is
-  // the tail of a settle nobody is watching, and holding both full-viewport
-  // textures another third of a second to cover it is the worse trade.
-  //
-  // #orb, #torch and #feather keep their static will-change: they are small
-  // and, under .has-orb, always live. #reveal is NOT among them any more — it
-  // is full-viewport and no longer transforms, so a texture for it would be the
-  // largest standing request on the page bought for an element that cannot
-  // move.
-  //
-  // Both targets are listed EXPLICITLY rather than selected by class. litWrap
-  // is a .ghost-wrap clone, so anything class-based would move under us — and
-  // it does not exist until buildLit() runs at idle, which can land in the
-  // middle of a run, hence the catch-up at the end of buildLit(). These two are
-  // the only elements on the page transformed every frame that do not keep a
-  // static will-change; #orb, #torch and #feather do keep theirs.
-  // 3000 was the right number for a 2340px field and is the wrong one for a
-  // clipped field, because the cost it was buying down moved. The release is
-  // not free: dropping will-change discards both textures, and the next pointer
-  // move has to re-raster them from cold INSIDE the frame that starts the sweep.
-  // Traced at 4x throttle on the clipped build, warm sweep after a 5s pause, the
-  // re-promotion lands as a single 938.9ms task of which 932.9ms is Commit — the
-  // main thread parked in WaitForCommitCompletion behind that raster. Every
-  // pause-then-resume paid it, and pause-then-resume is what looking at a page
-  // IS.
-  // Measured with the release suppressed, 3 interleaved pairs, same page:
-  //          long tasks in the warm sweep      p95      fps
-  //   3000ms   [964,63] [862,60] [854]      18.5-19.1  52.6-53.5
-  //   held        none     none    none     17.9-19.0  60.1-60.3
-  // Holding is what buys the last 7fps and the only long task left on the page.
-  // WHAT MAKES HOLDING AFFORDABLE NOW, and it is not a change of mind about the
-  // memory. The wrap is bounded to the viewport (see .ghost-wrap in the sheet),
-  // so a promoted field layer is 1472x932 CSS = 2944x1864 device on a Retina
-  // panel = 20.9 MB, against 4681x4680 = 83.6 MB before — the figure measured
-  // when this release was written. Two layers: 41.9 MB held, where the old
-  // build held 167.2 MB. The release existed to stop the page sitting on the
-  // larger number; at a quarter of it the trade inverts.
-  // So the timer stops being the primary signal and becomes the backstop. The
-  // real one is the pointer leaving — see hideOrb(), which fires on
-  // pointerleave, pointercancel and window blur, i.e. the three ways
-  // interaction actually ends rather than merely pauses. LEAVE_RELEASE_MS is
-  // short but not zero: a trip to the browser toolbar and back is a leave and a
-  // re-entry, and promote() cancels a pending release, so a return inside the
-  // grace window costs nothing at all.
-  var RELEASE_MS = 15000;
-  var LEAVE_RELEASE_MS = 1500;
-  var releaseTimer = null, promoted = false;
+  // Keep the field composited while the page is visible. A pointer exit
+  // stops the animation, but it need not end the visit. Dropping these layers
+  // on a timer made Chrome rasterize the SVG field during the next entry,
+  // stalling the cursor for over a second. Clear the hints on page hide or
+  // when input / motion preferences turn the effect off.
+  var promoted = false;
   function promotionTargets() {
     var t = [ghostWrap];
     if (litWrap) t.push(litWrap);
@@ -1523,17 +1449,11 @@ try { (function () {
     // than doing nothing, and it is measured here so nobody re-proposes it.
     // 100.8px of spatial lag is the control's number (104.8px), so this is the
     // change that puts the torch under the hand rather than behind it.
-    // Gated on coreWanted, which buildLit()'s pre-raster sets — see the note there
-    // for the numbers that ruled out the wave's launch and the first pointer move.
-    // Never cleared; see releasePromotion(). False only in the window between
-    // parse and that idle callback, which is real: applyGates() runs at parse and
-    // a pointer move can reach promote() before buildLit() has fired.
+    // The core joins the two wrappers once the first paint has finished.
     if (ambientCore && coreWanted) t.push(ambientCore);
     return t;
   }
-  // Separate from promote() on purpose: the catch-up in buildLit() has to be able
-  // to apply promotion to newly-built targets WITHOUT touching the release timer.
-  // Routing it through promote() would cancel a legitimately pending release.
+  // An idle-built clone can join a field that is already composited.
   function applyPromotion() {
     promotionTargets().forEach(function (el) { el.style.willChange = 'transform'; });
     // The two wraps are transformed every frame by tick(), so they always have a
@@ -1564,45 +1484,13 @@ try { (function () {
     // every frame anyway and it demonstrably helps there.
   }
   function promote() {
-    if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
     if (promoted) return;
     promoted = true;
     applyPromotion();
   }
-  // NEVER pushes a pending release later, and that is the whole point of the
-  // deadline rather than a bare setTimeout. Two callers now schedule, on two
-  // different horizons, and they arrive in the wrong order: hideOrb() arms the
-  // short LEAVE window the moment the pointer is gone, and tick() is still
-  // damping the torch to a stop behind it, so tick()'s settle branch runs a few
-  // hundred ms LATER and asked for the long one. Last-writer-wins meant the
-  // leave release was overwritten by the idle release every single time — the
-  // pointer left, and the textures were held for 15s anyway. Caught by the
-  // pointerleave check in the verification pass, which is the only reason this
-  // is a deadline and not a bug in the shipped file.
-  // Soonest wins: whichever signal wants the textures back earliest gets them.
-  var releaseAt = 0;
-  function schedulePromotionRelease(ms) {
-    var at = performance.now() + (ms === undefined ? RELEASE_MS : ms);
-    if (releaseTimer && at >= releaseAt) return;   // something sooner is already armed
-    if (releaseTimer) clearTimeout(releaseTimer);
-    releaseAt = at;
-    releaseTimer = setTimeout(releasePromotion, Math.max(0, at - performance.now()));
-  }
   function releasePromotion() {
-    if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
-    if (!promoted) return;
-    promoted = false;
     promotionTargets().forEach(function (el) { el.style.willChange = ''; });
-    // AFTER the sweep over the targets, never before it: promotionTargets() only
-    // reports the core while this is set, so clearing it would strand an inline
-    // will-change on the core that nothing in the page could reach again.
-    // coreWanted is therefore NOT cleared, and that is a consequence of moving the
-    // claim into buildLit(): it now means "the pre-raster has run", a fact about
-    // the page, where it used to mean "the wave is running", a fact about the
-    // pointer. buildLit() is idempotent on `lit` and never runs twice, so a flag
-    // cleared here could never be set again — the core would fall back into the
-    // wrap's texture for the rest of the session and take the wave's cost with
-    // it, silently, on the second run of every visit.
+    promoted = coreWanted = false;
   }
 
   // The core's texture is claimed in the frame AFTER the first painted one, and
@@ -1648,7 +1536,12 @@ try { (function () {
     effectsOn = true;
     document.documentElement.classList.add('has-orb');
     claimCoreAfterFirstPaint();
-    scheduleLitBuild();
+    if (lit) {
+      promote();
+      reveal.style.opacity = '0.001';
+    } else {
+      scheduleLitBuild();
+    }
   }
   // Building the torch clone is cloneNode(true) over three SVGs — 567 <text>
   // nodes — plus two setAttribute calls on each to tint it: ~1100 DOM writes.
@@ -1775,12 +1668,7 @@ try { (function () {
       feather.id = 'feather';
       feather.setAttribute('aria-hidden', 'true');
       document.querySelector('main').appendChild(feather);
-      // Catch-up. buildLit() runs at idle and can land mid-run, after promote()
-      // has already been round the targets — and one of the two did not exist
-      // when it did. Deliberately placed after litWrap is built and in the
-      // tree, and keyed on `promoted` rather than on `ticking`, so that a clone
-      // built inside the post-settle release window is promoted too and the
-      // pending release finds both and clears them together.
+      // Catch up a new clone when the first move preceded idle setup.
       // The ambient core is claimed HERE, with the wraps, and the reason is the
       // same reason the wraps are pre-rastered: promoting a layer rasters it, and
       // buildLit()'s idle callback is the only moment on this page where that
@@ -1845,7 +1733,6 @@ try { (function () {
       // 7,338 pixels at delta<=8; translateZ(0) has no offset to resample.
       // Idle construction can finish after the first move, even after tick
       // has settled. Join the live position and visibility in the same paint.
-      var wasPromoted = promoted;
       promote();
       if (shown) {
         positionReveal(ghostWrap.style.transform);
@@ -1855,33 +1742,16 @@ try { (function () {
         reveal.style.opacity = '0.001';
         ghostWrap.style.transform = litWrap.style.transform = 'translateZ(0)';
       }
-      // If this promote() was ours rather than a live run's, hand the textures
-      // back on the normal timer: a visitor who never moves the pointer should
-      // not be left holding two full-viewport layers for the life of the page.
-      // A first pointer move calls promote(), which cancels this.
-      if (!wasPromoted) schedulePromotionRelease();
     }
   }
   function disableEffects() {
     if (effectsOn) hideOrb();
     effectsOn = false;
     document.documentElement.classList.remove('has-orb');
-    // The gate can flip mid-session (mouse unplugged, reduced motion or high
-    // contrast switched on). From here tick() returns at its first line, so a
-    // scheduled release would still fire but a run in flight never reaches its
-    // settle branch — drop the promotion now, or an inline will-change is
-    // stranded on two full-viewport layers for the life of the page. The CSS
-    // cannot mop this up: an inline style outranks a stylesheet rule.
     releasePromotion();
-    // releasePromotion() returns early when `promoted` was never set, and the core
-    // can now be claimed before it ever is — one frame after paint, where promote()
-    // has not necessarily run. Clear it explicitly or an inline will-change is
-    // stranded on a full-viewport layer for the life of the page, which is the
-    // hazard the comment above is about.
-    if (ambientCore) { ambientCore.style.willChange = ''; coreWanted = false; }
   }
   function applyGates() {
-    if (fineQ.matches && !reduceQ.matches && !fcQ.matches) enableEffects();
+    if (!document.hidden && fineQ.matches && !reduceQ.matches && !fcQ.matches) enableEffects();
     else if (effectsOn) disableEffects();
   }
   applyGates();
@@ -1894,10 +1764,7 @@ try { (function () {
   // Pointer physics — frame-rate independent damping so the torch trails
   // identically on 60Hz and 120Hz displays.
   var tx = window.innerWidth / 2, ty = window.innerHeight * 0.45;
-  // `seen` is the COLD-START flag (has the damped point ever been placed?) and
-  // `shown` is the VISIBILITY flag (is the cursor system on screen?). They used
-  // to be one variable, which is what made a pointer re-entry teleport.
-  var cx = tx, cy = ty, fx = tx, fy = ty, seen = false, shown = false, ticking = false, last = 0;
+  var cx = tx, cy = ty, fx = tx, fy = ty, shown = false, ticking = false, last = 0;
   function positionReveal(parallax) {
     var x = cx.toFixed(1) + 'px', y = cy.toFixed(1) + 'px';
     reveal.style.clipPath = 'circle(240px at ' + x + ' ' + y + ')';
@@ -1929,33 +1796,10 @@ try { (function () {
     // decay got neither more frames nor a bigger step. speed.v left a 10s drag
     // at ~38 and needed to reach 0.02 to settle; instrumented, it took 30.0s to
     // cross even the 1.5 leave-threshold and never reached 0.02 at all. tick()
-    // therefore never entered its settle branch, schedulePromotionRelease() was
-    // never called, and both full-viewport textures stayed promoted for the
-    // life of the page. 150ms reproduces the old 0.1-per-frame response at
-    // 60fps (1 - e^(-16/150) = 0.10) while behaving identically per unit time at
-    // 8ms or at the 50ms clamp, which is the whole point.
+    // therefore never entered its settle branch. Keep the decay time-based.
     speed.v += (Math.sqrt(dx * dx + dy * dy) / dt * 16 - speed.v) * (1 - Math.exp(-dt / 150));
-    // The orb is written HERE and not in the pointermove handler, even though it
-    // is the one element that takes the raw pointer and needs no damping. Two
-    // reasons, and the second is the real one. A pointer can report faster than
-    // the display presents — on this host the driver measures 43-47 events/s
-    // against 120Hz, but a 1000Hz mouse on a 60Hz panel is the same page — and
-    // every event that is not the last one before a frame writes a position the
-    // compositor never shows. And when frames are long, writing per event makes
-    // the orb publish a stream of positions against a screen that is not
-    // updating, which is precisely the "cursor lies about where it is" the
-    // window rewrite above was made to fix; coalescing means the orb can only
-    // ever claim a position the frame it is drawn in actually had. tx/ty are
-    // already the stored last event, so there is nothing else to keep. The rAF
-    // the handler schedules runs in the SAME frame as the event (see the dt
-    // note above — that is why dt goes negative), so at one event per frame
-    // this is byte-identical to writing it inline.
+    // Once inside, coalesce all pointer samples into one write per frame.
     orb.style.transform = 'translate(' + tx + 'px, ' + ty + 'px)';
-    if (!tracking) {
-      tracking = true;
-      mainEl.classList.add('tracking');
-      paintOrb();
-    }
     torch.style.transform = 'translate(' + cx.toFixed(1) + 'px, ' + cy.toFixed(1) + 'px)';
     // The field is HEAVIER than the torch and gets its own follower. Sharing the
     // torch's 85ms constant meant background and foreground glow were one object
@@ -1979,9 +1823,7 @@ try { (function () {
     var fq = window.innerWidth / 240, fqy = window.innerHeight / 160;
     if (Math.abs(tx - cx) < 0.2 && Math.abs(ty - cy) < 0.2 &&
         Math.abs(tx - fx) < fq && Math.abs(ty - fy) < fqy && speed.v < 0.02) {
-      // settled — stop burning frames. The promotion is NOT dropped here; it is
-      // handed to a timer so a quick re-sweep finds the layers still promoted.
-      speed.v = 0; ticking = false; schedulePromotionRelease(); return;
+      speed.v = 0; ticking = false; return;
     }
     requestAnimationFrame(tick);
   }
@@ -2155,19 +1997,15 @@ try { (function () {
   // webfont today, but licensing NB International would make this load-bearing.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
 
-  // Keep the text cursor over the card. Outside it the orb takes over only
-  // after tick() has received and positioned the first valid pointer sample.
-  var onCard = false, tracking = false;
-  function paintOrb() { orb.style.opacity = (tracking && !onCard) ? '1' : '0'; }
-  window.addEventListener('pointermove', function (e) {
+  // Only replace the native cursor once the orb has a position.
+  var onCard = false;
+  function paintOrb() { orb.style.opacity = (shown && !onCard) ? '1' : '0'; }
+  function followPointer(e) {
     // Chrome can deliver the first move before the media change event in
     // the same frame. Its updated match is already readable at that point.
     if (!effectsOn) applyGates();
     if (!effectsOn) return;
     tx = e.clientX; ty = e.clientY;
-    // cold start ONLY: nothing is on screen yet, so placing the damped point on
-    // the pointer is invisible. Never done on re-entry — see hideOrb().
-    if (!seen) { seen = true; cx = tx; cy = ty; }
     // closest(), not a hover flag: pointermove on window reports the deepest
     // element under the pointer, and the card's own children are what the
     // pointer is actually over most of the time it is over the card. #orb,
@@ -2176,42 +2014,41 @@ try { (function () {
     var over = !!(e.target && e.target.closest && e.target.closest('.card'));
     if (over !== onCard) { onCard = over; paintOrb(); }
     if (!shown) {
+      // Re-entering across the screen must not drag a fading light from
+      // the previous edge. Anchor the glow, colored clip and feather now.
+      // Keep fx/fy continuous so the background itself never jumps.
+      cx = tx; cy = ty; speed.v = 0;
       shown = true;
+      orb.style.transform = torch.style.transform = 'translate(' + cx + 'px, ' + cy + 'px)';
+      mainEl.classList.add('tracking');
+      paintOrb();
       torch.style.opacity = '1';
-      if (reveal) { reveal.style.opacity = '1'; feather.style.opacity = '1'; }
+      if (reveal) {
+        positionReveal(ghostWrap.style.transform);
+        reveal.style.opacity = feather.style.opacity = '1';
+      }
     }
-    // Re-entry can precede the last damping frame. Cancel the leave timer
-    // even if tick is still running, or it drops all three textures mid-drag.
     lastPointerAt = performance.now();
     promote();
     if (!ticking) { ticking = true; last = lastPointerAt; requestAnimationFrame(tick); }
     wakeWave();
+  }
+  window.addEventListener('pointermove', followPointer, { passive: true });
+  // A boundary crossing can arrive before the first pointermove. pointerover
+  // carries the real hit target, including a return directly onto the text.
+  window.addEventListener('pointerover', function (e) {
+    if (!shown && !e.relatedTarget && e.pointerType !== 'touch') followPointer(e);
   }, { passive: true });
-  // The pointer left the window, or the window lost focus. Fade the WHOLE cursor
-  // system: the torch is a 360px glow and the reveal a 480px circle of colour,
-  // and leaving those lit with no cursor under them reads as a stuck frame. The
-  // feather goes with the reveal and never separately — it is the reveal's own
-  // rim, so a frame with one and not the other is a bright hard-edged disc.
-  // `seen` is
-  // deliberately NOT reset — resetting it snapped cx/cy onto wherever the pointer
-  // came back in, which teleported the torch and the reveal window (~1220px in one
-  // frame) and jolted the whole parallax field with them. Leaving cx/cy alone lets
-  // the existing 85ms damping ease them back inside the 0.35s opacity fade.
   function hideOrb() {
-    shown = tracking = false;
+    shown = false;
     mainEl.classList.remove('tracking');
     releaseOrb();
     resetWave();
     paintOrb();
     torch.style.opacity = '0';
-    if (reveal) { reveal.style.opacity = '0'; feather.style.opacity = '0'; }
-    // The pointer is gone — left the viewport, was taken over by the UA, or the
-    // window lost focus. That is the honest end of a run, and it is a better
-    // release signal than stillness ever was: a still pointer is usually about
-    // to move again, an absent one is not. Short grace rather than immediate,
-    // because a trip to the toolbar and back reads as leave-then-enter and
-    // promote() cancels this the moment it returns.
-    if (promoted) schedulePromotionRelease(LEAVE_RELEASE_MS);
+    // Match the initial pre-warm state. A fully transparent clip can be
+    // culled and rebuilt on the first frame back even with will-change.
+    if (reveal) { reveal.style.opacity = '0.001'; feather.style.opacity = '0'; }
   }
   // documentElement, not document or window: leave events do not bubble, and on
   // the root element this is the UA's "pointer left the viewport" signal.
@@ -2225,9 +2062,9 @@ try { (function () {
   // exactly the stuck-frame hideOrb was written to prevent.
   document.documentElement.addEventListener('pointercancel', hideOrb);
   window.addEventListener('blur', hideOrb);
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) hideOrb();
-  });
+  document.addEventListener('visibilitychange', applyGates);
+  window.addEventListener('pagehide', disableEffects);
+  window.addEventListener('pageshow', applyGates);
   function releaseOrb() { orb.classList.remove('down'); }
   document.addEventListener('pointerdown', function () { if (effectsOn) orb.classList.add('down'); }, { passive: true });
   document.addEventListener('pointerup', releaseOrb, { passive: true });
@@ -2448,18 +2285,6 @@ try { (function () {
     var still = pointerStill();
     // Keep the source pristine until the delayed color clone exists.
     if (lit && armed && still && wavePos < 0) { armed = false; wavePos = 0; lastNow = now; }
-    // PROMOTION FAILSAFE, deliberately independent of the physics above.
-    // The primary release path runs off tick()'s settle branch, which depends on
-    // speed.v converging — and that is exactly what failed. This asks a question
-    // no feedback loop can starve: has the POINTER been still longer than the
-    // release window, and is the wave done writing? Then the textures are not
-    // earning their memory, whatever the damping thinks. It rides this loop's
-    // active frames (idle release has its own deadline), so
-    // it costs no timer of its own, and it cannot fight promote(): any pointer
-    // event moves lastPointerAt and the window reopens.
-    if (promoted && lastPointerAt && wavePos < 0 && (now - lastPointerAt) > RELEASE_MS) {
-      releasePromotion();
-    }
     var dt = Math.min(now - lastNow, 300);
     lastNow = now;
     if (wavePos >= 0 && still) {   // a moving pointer holds the front where it is
