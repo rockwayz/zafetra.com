@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-YQRDAhdRe3LGKEOmOY9zCxTasDO5x1HIGHEdfh+2ftE='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-r+ed7mGlDD3jIcUqh8VWF4t+mGJaThRvG08w+S+ztgU='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-e/sgXMUHdZIonu+au28NiaDy6IyVlURXuO873S4Z4cg='; style-src 'sha256-ZI/whmeYrR9jSuV+ZtEC0ArR21st9XbKXXzh5nrKtnE=' 'sha256-Xl/MHx2RvkNZ10S1ZGUW55a+zcljerXuZFjYVjFSylM='; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -360,8 +360,11 @@ body::after { content: ''; position: fixed; inset: 0; z-index: 5; pointer-events
 #torch, #orb { display: none; }
 .has-orb #torch, .has-orb #orb { display: block; }
 /* cursor takeover only over decorative empty space — text keeps its I-beam */
-.has-orb main { cursor: none; }
-.has-orb .card { cursor: auto; }
+/* The native pointer stays available until the orb has a painted position.
+   Show it immediately again on cancel, blur or a change of input mode. */
+.has-orb main.tracking { cursor: none; }
+.has-orb main.tracking #orb { transition: none; }
+.has-orb main.tracking .card { cursor: auto; }
 /* THE FIELD IS TAKEN OUT OF HIT TESTING, by putting something in front of it.
    Every pointer move is hit-tested before any handler runs, and a hit test walks
    front to back until something accepts it. Nothing in front of the field did:
@@ -1658,7 +1661,10 @@ try { (function () {
   function scheduleLitBuild() {
     if (lit || litQueued) return;
     litQueued = true;
-    var go = function () { litQueued = false; buildLit(); };
+    var go = function () {
+      litQueued = false;
+      if (effectsOn) buildLit();
+    };
     if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 2000 });
     else setTimeout(go, 250);
   }
@@ -1837,16 +1843,18 @@ try { (function () {
       // and every glyph in the field resamples across it. Diffed against the
       // old build with the pointer never moved, the 0.01px version differed on
       // 7,338 pixels at delta<=8; translateZ(0) has no offset to resample.
-      // tick() overwrites this with the real parallax on the first move.
-      // Guarded on `shown`, because buildLit() runs at idle and idle can land
-      // in the middle of a run that has ALREADY set this layer to opacity 1 —
-      // pre-warming over the top of that would be a visible flicker, not a
-      // saving.
-      if (!shown) reveal.style.opacity = '0.001';
+      // Idle construction can finish after the first move, even after tick
+      // has settled. Join the live position and visibility in the same paint.
       var wasPromoted = promoted;
       promote();
-      ghostWrap.style.transform = 'translateZ(0)';
-      litWrap.style.transform = 'translateZ(0)';
+      if (shown) {
+        positionReveal(ghostWrap.style.transform);
+        reveal.style.opacity = feather.style.opacity = '1';
+        wakeWave();
+      } else {
+        reveal.style.opacity = '0.001';
+        ghostWrap.style.transform = litWrap.style.transform = 'translateZ(0)';
+      }
       // If this promote() was ours rather than a live run's, hand the textures
       // back on the normal timer: a visitor who never moves the pointer should
       // not be left holding two full-viewport layers for the life of the page.
@@ -1855,6 +1863,7 @@ try { (function () {
     }
   }
   function disableEffects() {
+    if (effectsOn) hideOrb();
     effectsOn = false;
     document.documentElement.classList.remove('has-orb');
     // The gate can flip mid-session (mouse unplugged, reduced motion or high
@@ -1888,11 +1897,17 @@ try { (function () {
   // `shown` is the VISIBILITY flag (is the cursor system on screen?). They used
   // to be one variable, which is what made a pointer re-entry teleport.
   var cx = tx, cy = ty, fx = tx, fy = ty, seen = false, shown = false, ticking = false, last = 0;
+  function positionReveal(parallax) {
+    var x = cx.toFixed(1) + 'px', y = cy.toFixed(1) + 'px';
+    reveal.style.clipPath = 'circle(240px at ' + x + ' ' + y + ')';
+    feather.style.transform = 'translate(' + x + ', ' + y + ')';
+    litWrap.style.transform = parallax;
+  }
   function tick(now) {
     // zero the speed on the way out. This is the ONLY place speed.v decays, so
     // returning with it still high freezes it for the life of the page — and the
     // glitch wave reads it, and would stay in 'spin' mode forever.
-    if (!effectsOn) { ticking = false; speed.v = 0; return; }
+    if (!effectsOn || !shown) { ticking = false; speed.v = 0; return; }
     // Math.min clamped the TOP of dt but nothing clamped the bottom, and dt is
     // routinely NEGATIVE: `last` is performance.now() taken inside the pointermove
     // handler, and the rAF that handler schedules runs in the SAME frame, whose
@@ -1935,6 +1950,11 @@ try { (function () {
     // note above — that is why dt goes negative), so at one event per frame
     // this is byte-identical to writing it inline.
     orb.style.transform = 'translate(' + tx + 'px, ' + ty + 'px)';
+    if (!tracking) {
+      tracking = true;
+      mainEl.classList.add('tracking');
+      paintOrb();
+    }
     torch.style.transform = 'translate(' + cx.toFixed(1) + 'px, ' + cy.toFixed(1) + 'px)';
     // The field is HEAVIER than the torch and gets its own follower. Sharing the
     // torch's 85ms constant meant background and foreground glow were one object
@@ -1950,18 +1970,9 @@ try { (function () {
     // to ±6 — which the raw cx could NOT guarantee once dt went negative (see the
     // Math.max(dt, 0) above). Same for fy.
     var px = ((fx / window.innerWidth - 0.5) * -12).toFixed(1), py = ((fy / window.innerHeight - 0.5) * -8).toFixed(1);
-    ghostWrap.style.transform = 'translate(' + px + 'px,' + py + 'px)';
-    if (reveal) {
-      // The window does not move — the hole in it does. Everything the clip
-      // excludes is dropped by the compositor against the clone's own layer, so
-      // this is the whole cost of following the cursor with a 21.9 Mpx texture.
-      reveal.style.clipPath = 'circle(240px at ' + cx.toFixed(1) + 'px ' + cy.toFixed(1) + 'px)';
-      // The falloff rides the same centre, as a transform on a 480px quad.
-      feather.style.transform = 'translate(' + cx.toFixed(1) + 'px, ' + cy.toFixed(1) + 'px)';
-      // Parallax only, and the same px/py the ambient copy just took: the clone
-      // is world-fixed to the field, not to the cursor.
-      litWrap.style.transform = 'translate(' + px + 'px,' + py + 'px)';
-    }
+    var parallax = 'translate(' + px + 'px,' + py + 'px)';
+    ghostWrap.style.transform = parallax;
+    if (reveal) positionReveal(parallax);
     // fq is the pointer error at which the parallax write changes by less than
     // half its 0.1px quantum: 12 * dfx / innerWidth < 0.05 => dfx < w/240.
     var fq = window.innerWidth / 240, fqy = window.innerHeight / 160;
@@ -2143,19 +2154,10 @@ try { (function () {
   // webfont today, but licensing NB International would make this load-bearing.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
 
-  // The orb is the page's cursor everywhere the page owns the cursor, and the
-  // card is the one place it does not: .has-orb main hides the system cursor,
-  // .has-orb .card gives it back, because text wants its I-beam. That left the
-  // card showing TWO pointers — the system one it asked for and the orb still
-  // riding along beside it. So the orb fades out over the card and back in off
-  // it, on the 0.35s transition it already has, and exactly one pointer is
-  // visible everywhere on the page.
-  // Written through one function rather than at each site because there are two
-  // independent reasons for the orb to be hidden — the pointer has left the
-  // window, or it is over the card — and setting opacity directly from either
-  // one lets the other be forgotten on the way back.
-  var onCard = false;
-  function paintOrb() { orb.style.opacity = (shown && !onCard) ? '1' : '0'; }
+  // Keep the text cursor over the card. Outside it the orb takes over only
+  // after tick() has received and positioned the first valid pointer sample.
+  var onCard = false, tracking = false;
+  function paintOrb() { orb.style.opacity = (tracking && !onCard) ? '1' : '0'; }
   window.addEventListener('pointermove', function (e) {
     if (!effectsOn) return;
     tx = e.clientX; ty = e.clientY;
@@ -2171,14 +2173,15 @@ try { (function () {
     if (over !== onCard) { onCard = over; paintOrb(); }
     if (!shown) {
       shown = true;
-      paintOrb();
       torch.style.opacity = '1';
       if (reveal) { reveal.style.opacity = '1'; feather.style.opacity = '1'; }
     }
-    // promote() also cancels any release still pending from the last settle,
-    // which is what stops a release landing on a sweep that has just restarted.
+    // Re-entry can precede the last damping frame. Cancel the leave timer
+    // even if tick is still running, or it drops all three textures mid-drag.
     lastPointerAt = performance.now();
-    if (!ticking) { ticking = true; promote(); last = performance.now(); requestAnimationFrame(tick); }
+    promote();
+    if (!ticking) { ticking = true; last = lastPointerAt; requestAnimationFrame(tick); }
+    wakeWave();
   }, { passive: true });
   // The pointer left the window, or the window lost focus. Fade the WHOLE cursor
   // system: the torch is a 360px glow and the reveal a 480px circle of colour,
@@ -2191,7 +2194,10 @@ try { (function () {
   // frame) and jolted the whole parallax field with them. Leaving cx/cy alone lets
   // the existing 85ms damping ease them back inside the 0.35s opacity fade.
   function hideOrb() {
-    shown = false;
+    shown = tracking = false;
+    mainEl.classList.remove('tracking');
+    releaseOrb();
+    resetWave();
     paintOrb();
     torch.style.opacity = '0';
     if (reveal) { reveal.style.opacity = '0'; feather.style.opacity = '0'; }
@@ -2215,18 +2221,17 @@ try { (function () {
   // exactly the stuck-frame hideOrb was written to prevent.
   document.documentElement.addEventListener('pointercancel', hideOrb);
   window.addEventListener('blur', hideOrb);
-  // Same cancel hazard, second victim: hideOrb does not touch `.down`, so a
-  // press that ends in pointercancel instead of pointerup would leave the orb
-  // stuck in its pressed state permanently. Both endings release it.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) hideOrb();
+  });
   function releaseOrb() { orb.classList.remove('down'); }
-  document.addEventListener('pointerdown', function () { orb.classList.add('down'); }, { passive: true });
+  document.addEventListener('pointerdown', function () { if (effectsOn) orb.classList.add('down'); }, { passive: true });
   document.addEventListener('pointerup', releaseOrb, { passive: true });
   document.addEventListener('pointercancel', releaseOrb, { passive: true });
 
   // ---- glitch wave: a front launches at the spiral's eye and travels the coil;
   //      segments it crosses become same-length multi-language junk, then decode
   //      back to the real fragments in its wake ----
-  if (reduceQ.matches || !fineQ.matches) return;
   // Junk pool spans all 24 sections of the v2 fragment set, so a mid-mutation
   // frame still reads as physics/chem/bio/math/CS/shell/crypto/ML rather than
   // as generic application code. Mostly 2-8 chars so codeJunk() can hit an
@@ -2273,7 +2278,7 @@ try { (function () {
   var nodes = Array.prototype.map.call(ghostWrap.querySelectorAll('.ghost.core textPath[href^="#gp-"]'), function (el) {
     var fs = parseFloat(el.parentNode.getAttribute('font-size')) || 4.5;
     var start = parseFloat(el.getAttribute('startOffset')) || 0;
-    return { el: el, original: el.textContent, dirty: false, resolving: false,
+    return { el: el, original: el.textContent, dirty: false, resolving: false, timer: 0,
              start: start, end: start + el.textContent.length * (0.6 * fs + 0.4) };
   });
   var SPIRAL_LEN = 24073;   // measured arc length of the path
@@ -2306,8 +2311,7 @@ try { (function () {
   //                          fps    frames >34ms   stalled >50ms   long tasks
   //   writes while moving   44.4        52            2050ms          10
   //   no writes at all      56.3         3               0ms           0
-  // The orb is this page's only cursor and it is drawn from rAF, so each of
-  // those stalls is the cursor stopping dead under a hand that is still moving.
+  // The orb is drawn from rAF, so those stalls stop it under a moving hand.
   // So the gate is the pointer itself, not the speed estimate: nothing below
   // writes a fragment unless the pointer has been still for STILL_MS. A wave in
   // flight HOLDS its front while the pointer moves and carries on when it
@@ -2319,6 +2323,22 @@ try { (function () {
   var STILL_MS = 250;
   var armed = false, healWanted = false;
   function pointerStill() { return performance.now() - lastPointerAt > STILL_MS; }
+  // No idle polling. Input wakes the wave and a deferred heal can wake it
+  // again after the final frame. Keep at most one wave callback pending.
+  var waveFrame = 0;
+  function wakeWave() {
+    if (!waveFrame && effectsOn && shown) waveFrame = requestAnimationFrame(loop);
+  }
+  function resetWave() {
+    if (waveFrame) cancelAnimationFrame(waveFrame);
+    waveFrame = 0;
+    mode = 'idle'; wavePos = -1; armed = healWanted = false;
+    nodes.forEach(function (n) {
+      if (n.timer) { clearTimeout(n.timer); n.timer = 0; }
+      if (n.dirty) n.el.textContent = n.original;
+      n.dirty = n.resolving = false;
+    });
+  }
   function junkNode(n) {
     if (n.dirty) return;                  // already junk: re-junking buys a repaint, not a picture
     if (Math.random() >= DENSITY) return; // thin the front rather than slow it
@@ -2335,7 +2355,8 @@ try { (function () {
     // Both steps are writes, so both wait for a still pointer. Standing down
     // rather than re-arming a timer: the heal pass owns the retry, and it only
     // fires on a rest, so a stood-down chain cannot wake up mid-move.
-    if (!pointerStill()) { n.resolving = false; healWanted = true; return; }
+    n.timer = 0;
+    if (!pointerStill()) { n.resolving = false; healWanted = true; wakeWave(); return; }
     if (step >= 1) { n.el.textContent = n.original; n.dirty = false; n.resolving = false; return; }
     var junk = codeJunk(n.original.length);
     var out = '';
@@ -2343,7 +2364,7 @@ try { (function () {
       out += Math.random() < 0.5 ? esc(n.original[i]) : esc(junk[i]);
     }
     n.el.innerHTML = '<tspan fill="' + colors[(Math.random() * colors.length) | 0] + '">' + out + '</tspan>';
-    setTimeout(function () { resolveNode(n, step + 1); }, 90 + Math.random() * 60);
+    n.timer = setTimeout(function () { resolveNode(n, step + 1); }, 90 + Math.random() * 60);
   }
   function startResolve(n) {
     if (n.resolving) return;
@@ -2354,11 +2375,12 @@ try { (function () {
     // drops the frame 77% of the time. `resolving` is still set SYNCHRONOUSLY, so
     // the `n.dirty && !n.resolving` guard in the idle-heal path is unchanged, and
     // the whole chain finishes inside ~270ms, well within that path's 900ms window.
-    setTimeout(function () { resolveNode(n, 0); }, Math.random() * 120);
+    n.timer = setTimeout(function () { resolveNode(n, 0); }, Math.random() * 120);
   }
   var mode = 'idle', wavePos = -1, lastNow = 0, lastMut = 0;
   function loop(now) {
-    if (document.hidden) { lastNow = now; schedule(); return; }
+    waveFrame = 0;
+    if (document.hidden || !effectsOn || !shown) return;
     // effects can be switched off mid-session (mouse unplugged, tablet undocked,
     // reduced motion or high contrast toggled in the OS). tick() stops running
     // then, so read a disabled field as motionless rather than trusting a number
@@ -2420,14 +2442,15 @@ try { (function () {
       }
     }
     var still = pointerStill();
-    if (armed && still && wavePos < 0) { armed = false; wavePos = 0; lastNow = now; }
+    // Keep the source pristine until the delayed color clone exists.
+    if (lit && armed && still && wavePos < 0) { armed = false; wavePos = 0; lastNow = now; }
     // PROMOTION FAILSAFE, deliberately independent of the physics above.
     // The primary release path runs off tick()'s settle branch, which depends on
     // speed.v converging — and that is exactly what failed. This asks a question
     // no feedback loop can starve: has the POINTER been still longer than the
     // release window, and is the wave done writing? Then the textures are not
     // earning their memory, whatever the damping thinks. It rides this loop's
-    // existing cadence (rAF while the wave runs, the 250ms poll once idle), so
+    // active frames (idle release has its own deadline), so
     // it costs no timer of its own, and it cannot fight promote(): any pointer
     // event moves lastPointerAt and the window reopens.
     if (promoted && lastPointerAt && wavePos < 0 && (now - lastPointerAt) > RELEASE_MS) {
@@ -2463,15 +2486,8 @@ try { (function () {
       healWanted = false;
       nodes.forEach(function (n) { if (n.dirty) startResolve(n); });
     }
-    schedule();
+    if (ticking || mode !== 'idle' || wavePos >= 0 || (lit && armed) || healWanted) wakeWave();
   }
-  function schedule() {
-    // armed and healWanted are both "waiting for the pointer to rest", and the
-    // rest should be answered on the frame it happens, not up to 250ms later.
-    if (mode === 'idle' && wavePos < 0 && !armed && !healWanted) setTimeout(function () { requestAnimationFrame(loop); }, 250);
-    else requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
 
 })(); } catch (e) {
   // Still swallowed — decoration must never take the copy down with it — but no
@@ -2496,10 +2512,7 @@ try { (function () {
   } catch (e2) {}
 }
 
-// Typewriter tagline. Deliberately its OWN top-level IIFE: the block above
-// returns early on `!fineQ.matches` (it guards the pointer-driven glitch wave),
-// so anything appended inside it silently never runs on a touch device — which
-// is exactly where this must still render, just without animating.
+// Keep the typewriter independent of the pointer effects and their gates.
 (function () {
   var reduceQ = window.matchMedia('(prefers-reduced-motion: reduce)');
   // Typewriter tagline — types a letter at a time, holds, deletes a letter at a
