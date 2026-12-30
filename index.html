@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-BFH3V0X5PMv6tEtv+G0sw/0XmBTPxpQH5nLSFCdyBEo='; style-src 'sha256-45NWg7UMFw/pgwk4RLtoRyP/72QqXWliGG53XkJ8h20=' 'sha256-+u0WxpG9G5RjeWxGLcGeWRDOWbhGS6unygnWe0TmA3I='; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-E2lxnvYy4/ybLPeGNzpnnwXYCTKA6SwejJAEehMIlWU='; style-src 'sha256-45NWg7UMFw/pgwk4RLtoRyP/72QqXWliGG53XkJ8h20=' 'sha256-BMBgti5dlRBm3IIMTSyIBT9sNqzAO1HlUQ5arYS0z8g='; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -432,9 +432,6 @@ main { min-height: 100vh; min-height: 100svh; position: relative; overflow: hidd
    that cannot fit (Galaxy Fold cover, 280px). JS writes an inline value on the
    root, which outranks this rule, so the capped value still wins when it runs. */
 @media (max-width: 479px) { :root { --line-shift-applied: 0px; } }
-@media (max-width: 330px) {
-  .motto { white-space: normal; width: calc(100vw - 32px); text-wrap: balance; text-align: center; }
-}
 @media print {
   .ghost-wrap, #orb, #field-canvas { display: none !important; }
   html, body { background: #fff; }
@@ -498,6 +495,9 @@ main { min-height: 100vh; min-height: 100svh; position: relative; overflow: hidd
   text-shadow: 0 0 6px rgba(4, 4, 4, 1), 0 0 14px rgba(4, 4, 4, 0.95),
                0 0 28px rgba(4, 4, 4, 0.8);
   animation: fadein 1.4s var(--ease-out) 0.6s both; }
+@media (max-width: 330px) {
+  .motto { white-space: normal; width: calc(100vw - 32px); text-wrap: balance; text-align: center; }
+}
 /* Keep the passage through the motto local to the line itself. */
 .motto canvas {
   position: absolute; pointer-events: none; z-index: -1;
@@ -1648,9 +1648,10 @@ try { (function () {
   }
 
   function buildAtlas(fontSizePx, chars, dpr) {
+    var atlasDpr = Math.min(4, Math.max(dpr * 1.5, 2));
     var padX = Math.ceil(fontSizePx * .45), padY = Math.ceil(fontSizePx * 1.45);
     var cellW = Math.ceil(fontSizePx * 2.1), cellH = Math.ceil(fontSizePx * 2.1);
-    var sw = Math.ceil(cellW * dpr), sh = Math.ceil(cellH * dpr);
+    var sw = Math.ceil(cellW * atlasDpr), sh = Math.ceil(cellH * atlasDpr);
     var cols = Math.max(1, Math.min(Math.ceil(Math.sqrt(chars.length)), Math.floor(2048 / sw)));
     var pen = offscreen(), cells = new Map();
     pen.canvas.width = cols * sw;
@@ -1687,6 +1688,8 @@ try { (function () {
   function paintLayer(pen, layer, litPass) {
     var nodes = visible[layer], atlas = atlases[layer];
     if (!nodes.length || !atlas) return;
+    pen.imageSmoothingEnabled = true;
+    pen.imageSmoothingQuality = 'high';
     var scaleX = pen.canvas.width / offW, scaleY = pen.canvas.height / offH;
     nodes.forEach(function (frag) {
       var glitched = !litPass && frag.stage;
@@ -1781,8 +1784,7 @@ try { (function () {
     var gr = svgLayers[0].getBoundingClientRect();
     var viewport = field.getBoundingClientRect();
     if (!viewport.width || !viewport.height || !gr.width) return;
-    var nextDpr = Math.min(window.devicePixelRatio || 1, 2,
-                           Math.sqrt(2600000 / Math.max(1, viewport.width * viewport.height)));
+    var nextDpr = Math.min(window.devicePixelRatio || 1, 3);
     var nextEyeX = gr.left + gr.width / 2 - viewport.left;
     var nextEyeY = gr.top + gr.height / 2 - viewport.top;
     var key = [viewport.width, viewport.height, nextDpr, nextEyeX, nextEyeY, gr.width, fontRevision].join('/');
@@ -1931,6 +1933,8 @@ try { (function () {
     if (touch ? e.pointerId !== touchId : touchId !== null) return;
     var moved = tx !== e.clientX || ty !== e.clientY;
     if (moved) {
+      waveFast = false;
+      waveArmed = false;
       wavePos = -1;
       if (restoreCore()) needsRender = true;
     }
@@ -2015,7 +2019,7 @@ try { (function () {
 
   // A moving pointer arms a single wave on settle. Visible fragments decode
   // in two steps, with one core bake per batch and none while the hand moves.
-  var STILL_MS = 250;
+  var STILL_MS = 900;
   var spiralLen = tracks[0].len, band = spiralLen * (2600 / 24073);
   var brightness = [1.18, 1, 1, .82];
   var tokenGlyphs = TOKENS.map(graphemes), fillGlyphs = graphemes(FILL);
@@ -2046,7 +2050,7 @@ try { (function () {
   }
 
   function advanceWave(now) {
-    if (!waveFast && speed > 4) {
+    if (!waveFast && speed > 7) {
       waveFast = true;
       waveArmed = false;
       wavePos = -1;
@@ -2066,7 +2070,10 @@ try { (function () {
     waveAt = now;
     var changed = false;
     visible[0].forEach(function (frag) {
-      if (!frag.stage && wavePos >= 0 && frag.start >= oldHead && frag.start < wavePos && Math.random() < .5) {
+      var fcx = ((frag.left + frag.right) * 0.5) * scale + originX + px - BLEED;
+      var fcy = ((frag.top + frag.bottom) * 0.5) * scale + originY + py - BLEED;
+      var nearSpot = Math.hypot(fcx - cx, fcy - cy) < RADIUS + 40;
+      if (!frag.stage && !nearSpot && wavePos >= 0 && frag.start >= oldHead && frag.start < wavePos && Math.random() < .5) {
         frag.glitchGlyphs = junkGlyphs(frag.glyphs.length);
         frag.brightness = brightness[(Math.random() * brightness.length) | 0];
         frag.stage = 1;
@@ -2165,6 +2172,7 @@ try { (function () {
   window.addEventListener('pointerup', function (e) {
     releaseOrb();
     if (e.pointerType === 'touch' && touchId === e.pointerId) hideOrb();
+    else if (e.pointerType !== 'touch' && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= vw || e.clientY >= vh)) hideOrb();
   }, { passive: true });
   window.addEventListener('pointercancel', function (e) {
     if (e.pointerType !== 'touch' || touchId === e.pointerId) hideOrb();
@@ -2330,7 +2338,10 @@ try { (function () {
     var touch = e.pointerType === 'touch';
     var margin = touch ? 24 : 13;
     if (dx < -margin || dx > bounds.width + margin || dy < -margin || dy > bounds.height + margin) {
-      if (inside && !frame) line.classList.remove('illuminated');
+      if (inside) {
+        glowUntil = Math.min(glowUntil, performance.now() + 180);
+        if (!frame) line.classList.remove('illuminated');
+      }
       inside = false;
       return;
     }
@@ -2366,8 +2377,23 @@ try { (function () {
     if (!frame) frame = requestAnimationFrame(draw);
   }
   layout();
+  var mottoResizeFrame = 0, mottoResizeTimer = 0;
+  function scheduleMottoLayout() {
+    reset();
+    if (!mottoResizeFrame) {
+      mottoResizeFrame = requestAnimationFrame(function () {
+        mottoResizeFrame = 0;
+        layout();
+      });
+    }
+    clearTimeout(mottoResizeTimer);
+    mottoResizeTimer = setTimeout(function () {
+      mottoResizeTimer = 0;
+      layout();
+    }, 110);
+  }
   window.addEventListener('load', layout);
-  window.addEventListener('resize', layout);
+  window.addEventListener('resize', scheduleMottoLayout);
   if (document.fonts) document.fonts.ready.then(layout);
   window.addEventListener('pointermove', trace, { passive: true });
   window.addEventListener('pointerdown', trace, { passive: true });
@@ -2375,6 +2401,7 @@ try { (function () {
     if (e.pointerType === 'touch') { inside = false; return; }
     reset();
   });
+  document.addEventListener('mouseout', function (e) { if (!e.relatedTarget) reset(); });
   window.addEventListener('pointerup', function (e) {
     if (e.pointerType === 'touch') {
       inside = false;

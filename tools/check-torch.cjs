@@ -225,7 +225,7 @@ async function touch(browser) {
     await page.goto('https://zafetra.test/');
     const canvas = page.locator(field);
     await page.locator(field + '[data-lit-ready="1"]').waitFor();
-    assert.deepEqual(await canvas.evaluate(c => [c.width, c.height]), [780, 1688]);
+    assert.deepEqual(await canvas.evaluate(c => [c.width, c.height]), [1170, 2532]);
     const input = await page.context().newCDPSession(page);
     await input.send('Input.dispatchTouchEvent', {
       type: 'touchStart', touchPoints: [{ x: 15, y: 30 }]
@@ -237,7 +237,7 @@ async function touch(browser) {
       type: 'touchMove', touchPoints: [{ x: 90, y: 60 }]
     });
     await page.waitForFunction(() => Number(document.querySelector('#field-canvas').dataset.spotX) > 55);
-    assert.ok(await litPixels(page) > 40, 'Touch must paint colored pixels at the capped DPR');
+    assert.ok(await litPixels(page) > 40, 'Touch must paint colored pixels at native DPR');
     await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     assert.equal(await canvas.getAttribute('data-spot-active'), '0');
     assert.deepEqual(errors, []);
