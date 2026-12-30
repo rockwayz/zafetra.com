@@ -326,7 +326,7 @@ def faces_in(text):
     """
     out = {}
     for block in re.findall(r"@font-face\s*\{(.*?)\}", text, re.S):
-        src = re.search(r'src: url\("assets/(asset-\d+\.woff2)"\)', block)
+        src = re.search(r'src: url\("/?assets/(asset-\d+\.woff2)"\)', block)
         rng = re.search(r"unicode-range: ([^;]+);", block)
         if not src or not rng:
             die(f"@font-face with no src or no unicode-range: {block.strip()[:80]!r}")
@@ -433,7 +433,7 @@ def check(report=False):
     #    a console warning; a face with no preload re-opens the extra layout
     #    pass the preload comment in index.html exists to prevent.
     src = INDEX.read_text(encoding="utf-8")
-    preloads = set(re.findall(r'<link rel="preload" href="assets/(asset-\d+\.woff2)"', src))
+    preloads = set(re.findall(r'<link rel="preload" href="/?assets/(asset-\d+\.woff2)"', src))
     if preloads != set(declared):
         fails.append(f"preloads {sorted(preloads)} != declared faces {sorted(declared)}")
 

@@ -30,11 +30,9 @@ swallowing it — so the ld+json gets no hash and the main block gets a wrong on
 Both documents write their elements flush left, so the anchor is exact.
 
 WHY NO 'self'
-Neither document loads an external script or stylesheet — no <script src>, no
-<link rel=stylesheet>, measured on every run below. So 'self' would permit a
-class of load that does not exist, and the house style is that every allowance
-is deliberate. Dropped from script-src and style-src; font-src and img-src keep
-theirs because the woff2 files and the data: URIs are real.
+Cloudflare Web Analytics uses an explicit script origin and beacon endpoint.
+The checked-in script and style blocks use hashes; font-src and img-src allow
+the self-hosted woff2 files and the local images.
 
 STYLE-SRC PRECONDITIONS
 Hashes cover <style> ELEMENTS. They do NOT cover `style=""` attributes, which
@@ -71,7 +69,9 @@ DYNAMIC_CSS = re.compile(
 
 # Directives that are not derived from the bytes; carried through verbatim.
 FIXED = ["default-src 'none'", "font-src 'self'", "img-src 'self' data:",
+         "connect-src https://cloudflareinsights.com",
          "base-uri 'none'", "form-action 'none'"]
+ANALYTICS_SCRIPT = "https://static.cloudflareinsights.com"
 
 
 def die(msg):
@@ -88,8 +88,8 @@ def elements(src, rx, kind):
     for m in rx.finditer(src):
         attrs = m.group(1).strip()
         if "src=" in attrs or "href=" in attrs:
-            die(f"a <{kind}> element loads something external ({attrs!r}); this "
-                "policy is built on the documents having no external subresources")
+            die(f"a <{kind}> element loads something external ({attrs!r}); the "
+                "checked-in <script> and <style> elements must be inline")
         out.append((attrs, m.group(2)))
     return out
 
@@ -98,8 +98,8 @@ def expected_policy(src, name):
     scripts = elements(src, SCRIPT_EL, "script")
     styles = elements(src, STYLE_EL, "style")
     parts = ["default-src 'none'"]
-    if scripts:
-        parts.append("script-src " + " ".join(f"'{digest(b)}'" for _a, b in scripts))
+    script_sources = [ANALYTICS_SCRIPT, *(f"'{digest(b)}'" for _a, b in scripts)]
+    parts.append("script-src " + " ".join(script_sources))
     if styles:
         parts.append("style-src " + " ".join(f"'{digest(b)}'" for _a, b in styles))
     parts += FIXED[1:]
