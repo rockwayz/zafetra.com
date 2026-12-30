@@ -50,7 +50,7 @@
      merits, and the header layer comes with whatever answers it. Until then a
      brochure page with no frames and no inputs is not what clickjacking is
      for. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-huNMtUXV0xk506scuzi2g/OvlmBusBchn//vCzGueoI='; style-src 'sha256-45NWg7UMFw/pgwk4RLtoRyP/72QqXWliGG53XkJ8h20=' 'sha256-+u0WxpG9G5RjeWxGLcGeWRDOWbhGS6unygnWe0TmA3I='; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-3U1jwu1Syc3MIkbDb8TOta7DCTDM+Cw/WytEdglLOcU=' 'sha256-BFH3V0X5PMv6tEtv+G0sw/0XmBTPxpQH5nLSFCdyBEo='; style-src 'sha256-45NWg7UMFw/pgwk4RLtoRyP/72QqXWliGG53XkJ8h20=' 'sha256-+u0WxpG9G5RjeWxGLcGeWRDOWbhGS6unygnWe0TmA3I='; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'">
 <!-- never leak the full URL to another origin; this page links out to nothing
      today, so this is purely a guard against a future link doing it. -->
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -1574,18 +1574,16 @@ try { (function () {
   var trackIds = ['gp-spiral', 'gp-spiral-mid', 'gp-spiral-aura'];
   var tracks = trackIds.map(function (id) { return readTrack(document.getElementById(id)); });
   var svgLayers = layers.map(function (layer) { return ghostWrap.querySelector('.ghost.' + layer); });
-  var fontText = TOKENS.join('') + FILL;
-  var fragments = svgLayers.map(function (svg, layer) {
+  var fragments = svgLayers.map(function (svg) {
     var paths = svg.querySelectorAll('textPath');
-    return Array.prototype.map.call(paths, function (path, index) {
+    return Array.prototype.map.call(paths, function (path) {
       var text = path.parentNode;
       var trackIdx = trackIds.indexOf(path.getAttribute('href').slice(1));
       var track = tracks[trackIdx];
       var start = Number(path.getAttribute('startOffset'));
       var fontSize = Number(text.getAttribute('font-size'));
       var letterSpacing = Number(text.getAttribute('letter-spacing'));
-      var original = path.textContent;
-      var glyphs = graphemes(original);
+      var glyphs = graphemes(path.textContent);
       var advance = 0.6 * fontSize + letterSpacing;
       var end = start + glyphs.length * advance;
       var segment = segmentAt(track, start);
@@ -1596,14 +1594,11 @@ try { (function () {
         left = Math.min(left, track.x[i]); right = Math.max(right, track.x[i]);
         top = Math.min(top, track.y[i]); bottom = Math.max(bottom, track.y[i]);
       }
-      var fill = text.getAttribute('fill');
-      fontText += original;
       return {
-        layer: layer, trackIdx: trackIdx, start: start, end: end, segment: segment,
+        trackIdx: trackIdx, start: start, end: end, segment: segment,
         left: left, right: right, top: top, bottom: bottom, fontSize: fontSize,
-        letterSpacing: letterSpacing, advance: advance, opacity: Number(text.getAttribute('opacity')),
-        original: original, fill: fill, glyphs: glyphs, index: index, count: paths.length,
-        currentText: original, currentFill: fill, poses: null, stage: 0, decodeAt: 0
+        advance: advance, opacity: Number(text.getAttribute('opacity')), glyphs: glyphs,
+        poses: null, stage: 0, glitchGlyphs: null, brightness: 1, decodeAt: 0
       };
     });
   });
@@ -1611,12 +1606,13 @@ try { (function () {
   ghostWrap.style.visibility = 'hidden';
 
   function offscreen() { return document.createElement('canvas').getContext('2d'); }
-  var staticBg = offscreen(), core = offscreen(), lit = offscreen();
+  var staticBg = offscreen(), core = offscreen(), ambient = offscreen(), lit = offscreen();
   var spot = offscreen(), maskSprite = offscreen(), torchSprite = offscreen();
   var BLEED = 16, RADIUS = 240, DIAMETER = RADIUS * 2, TORCH = 360;
   var vw = 0, vh = 0, offW = 0, offH = 0, dpr = 1, spriteDpr = 0;
   var eyeX = 0, eyeY = 0, scale = 1, originX = 0, originY = 0;
   var visible = [[], [], []], ambientOpacity, litOpacity, hueFrom, hueSpan, sat, light, boost;
+  var atlases = [], atlasKey = '';
   var layoutKey = '', fontRevision = 0, litReady = false, litPending = false;
 
   function sizeCanvas(pen, w, h) {
@@ -1634,55 +1630,97 @@ try { (function () {
   function glyphPoses(frag) {
     if (frag.poses) return frag.poses;
     var track = tracks[frag.trackIdx], segment = frag.segment;
-    var poses = new Float32Array(frag.glyphs.length * 3);
-    for (var i = 0; i < poses.length; i += 3) {
-      var distance = frag.start + (i / 3) * frag.advance;
+    var poses = new Float32Array(frag.glyphs.length * 4);
+    for (var i = 0; i < poses.length; i += 4) {
+      var distance = frag.start + (i / 4) * frag.advance;
       while (segment + 2 < track.s.length && track.s[segment + 1] < distance) segment++;
       var next = segment + 1;
       var dx = track.x[next] - track.x[segment], dy = track.y[next] - track.y[segment];
       var fraction = (distance - track.s[segment]) / (track.s[next] - track.s[segment]);
       poses[i] = track.x[segment] + dx * fraction;
       poses[i + 1] = track.y[segment] + dy * fraction;
-      poses[i + 2] = Math.atan2(dy, dx);
+      var angle = Math.atan2(dy, dx);
+      poses[i + 2] = Math.cos(angle);
+      poses[i + 3] = Math.sin(angle);
     }
     frag.poses = poses;
     return poses;
   }
 
-  function paintLayer(pen, layer, tinted) {
-    var nodes = visible[layer];
-    if (!nodes.length) return;
-    pen.font = '400 ' + (nodes[0].fontSize * scale) + 'px "JetBrains Mono", ui-monospace, monospace';
+  function buildAtlas(fontSizePx, chars, dpr) {
+    var padX = Math.ceil(fontSizePx * .45), padY = Math.ceil(fontSizePx * 1.45);
+    var cellW = Math.ceil(fontSizePx * 2.1), cellH = Math.ceil(fontSizePx * 2.1);
+    var sw = Math.ceil(cellW * dpr), sh = Math.ceil(cellH * dpr);
+    var cols = Math.max(1, Math.min(Math.ceil(Math.sqrt(chars.length)), Math.floor(2048 / sw)));
+    var pen = offscreen(), cells = new Map();
+    pen.canvas.width = cols * sw;
+    pen.canvas.height = Math.max(1, Math.ceil(chars.length / cols)) * sh;
+    // Whole backing-store cells keep sampling inside each padded glyph tile.
+    pen.setTransform(sw / cellW, 0, 0, sh / cellH, 0, 0);
+    pen.font = '400 ' + fontSizePx + 'px "JetBrains Mono", ui-monospace, monospace';
     pen.textBaseline = 'alphabetic';
     pen.textAlign = 'left';
-    nodes.forEach(function (frag) {
-      var glyphs = frag.glyphs;
-      if (tinted) {
-        var hue = hueFrom + hueSpan * frag.index / Math.max(1, frag.count - 1);
-        pen.fillStyle = 'hsl(' + hue + ', ' + sat + ', ' + light + ')';
-        pen.globalAlpha = litOpacity * Math.min(1, frag.opacity * boost);
-      } else {
-        pen.fillStyle = frag.currentFill;
-        pen.globalAlpha = ambientOpacity[frag.layer] * frag.opacity;
-        if (frag.currentText !== frag.original) glyphs = graphemes(frag.currentText);
-      }
-      var poses = glyphPoses(frag);
-      for (var i = 0; i < glyphs.length; i++) {
-        var glyph = glyphs[i];
-        if (glyph === ' ') continue;
-        var j = i * 3;
-        pen.save();
-        pen.translate(poses[j] * scale + originX, poses[j + 1] * scale + originY);
-        pen.rotate(poses[j + 2]);
-        pen.fillText(glyph, 0, 0);
-        pen.restore();
+    pen.fillStyle = '#ffffff';
+    chars.forEach(function (glyph, i) {
+      var col = i % cols, row = Math.floor(i / cols);
+      pen.fillText(glyph, col * cellW + padX, row * cellH + padY);
+      cells.set(glyph, { sx: col * sw, sy: row * sh, sw: sw, sh: sh });
+    });
+    return { canvas: pen.canvas, cells: cells, padX: padX, padY: padY, cellW: cellW, cellH: cellH };
+  }
+
+  function updateAtlases() {
+    var key = [scale, dpr, fontRevision].join('/');
+    if (key !== atlasKey) { atlases = []; atlasKey = key; }
+    visible.forEach(function (nodes, layer) {
+      if (!nodes.length) return;
+      var chars = new Set(layer === 0 ? glitchInventory : []);
+      nodes.forEach(function (frag) { frag.glyphs.forEach(function (glyph) { chars.add(glyph); }); });
+      chars.delete(' ');
+      var list = Array.from(chars), atlas = atlases[layer];
+      if (!atlas || list.some(function (glyph) { return !atlas.cells.has(glyph); })) {
+        atlases[layer] = buildAtlas(nodes[0].fontSize * scale, list, dpr);
       }
     });
+  }
+
+  function paintLayer(pen, layer, litPass) {
+    var nodes = visible[layer], atlas = atlases[layer];
+    if (!nodes.length || !atlas) return;
+    var scaleX = pen.canvas.width / offW, scaleY = pen.canvas.height / offH;
+    nodes.forEach(function (frag) {
+      var glitched = !litPass && frag.stage;
+      var glyphs = glitched ? frag.glitchGlyphs : frag.glyphs;
+      pen.globalAlpha = litPass ? litOpacity * Math.min(1, frag.opacity * boost) :
+        Math.min(1, ambientOpacity[layer] * frag.opacity * (glitched ? frag.brightness : 1));
+      var poses = glyphPoses(frag);
+      for (var i = 0; i < glyphs.length; i++) {
+        var j = i * 4;
+        var gx = poses[j] * scale + originX, gy = poses[j + 1] * scale + originY;
+        if (gx < -24 || gx > offW + 24 || gy < -24 || gy > offH + 24) continue;
+        var cell = atlas.cells.get(glyphs[i]);
+        if (!cell) continue;
+        var cos = poses[j + 2], sin = poses[j + 3];
+        pen.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, gx * scaleX, gy * scaleY);
+        pen.drawImage(atlas.canvas, cell.sx, cell.sy, cell.sw, cell.sh,
+                      -atlas.padX, -atlas.padY, atlas.cellW, atlas.cellH);
+      }
+    });
+    pen.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+  }
+
+  function tintLayer(pen, fill) {
+    pen.globalAlpha = 1;
+    pen.globalCompositeOperation = 'source-in';
+    pen.fillStyle = fill;
+    pen.fillRect(0, 0, offW, offH);
+    pen.globalCompositeOperation = 'source-over';
   }
 
   function bakeCore() {
     core.clearRect(0, 0, offW, offH);
     paintLayer(core, 0, false);
+    tintLayer(core, '#A8A199');
   }
 
   function bakeSprites() {
@@ -1724,6 +1762,13 @@ try { (function () {
       sizeCanvas(lit, offW, offH);
       lit.clearRect(0, 0, offW, offH);
       layers.forEach(function (_, i) { paintLayer(lit, i, true); });
+      var x = eyeX + BLEED, y = eyeY + BLEED;
+      var rainbow = lit.createRadialGradient(x, y, 12 * scale, x, y, 248 * scale);
+      for (var i = 0; i < 8; i++) {
+        var stop = i / 7;
+        rainbow.addColorStop(stop, 'hsl(' + (hueFrom + hueSpan * stop) + ', ' + sat + ', ' + light + ')');
+      }
+      tintLayer(lit, rainbow);
       setLitReady(true);
       if (spotAlpha > .002) renderField();
       if (shown && waveArmed) startTick();
@@ -1733,11 +1778,11 @@ try { (function () {
   }
 
   function relayout() {
-    lockMarkAndEye();
     var gr = svgLayers[0].getBoundingClientRect();
     var viewport = field.getBoundingClientRect();
-    if (!viewport.width || !viewport.height) return;
-    var nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (!viewport.width || !viewport.height || !gr.width) return;
+    var nextDpr = Math.min(window.devicePixelRatio || 1, 2,
+                           Math.sqrt(2600000 / Math.max(1, viewport.width * viewport.height)));
     var nextEyeX = gr.left + gr.width / 2 - viewport.left;
     var nextEyeY = gr.top + gr.height / 2 - viewport.top;
     var key = [viewport.width, viewport.height, nextDpr, nextEyeX, nextEyeY, gr.width, fontRevision].join('/');
@@ -1765,25 +1810,36 @@ try { (function () {
     boost = parseFloat(css.getPropertyValue('--torch-opacity-boost'));
     restoreCore();
     visible = fragments.map(function (group) { return group.filter(visibleFragment); });
+    updateAtlases();
 
     sizeCanvas(ctx, vw, vh);
     sizeCanvas(staticBg, offW, offH);
     sizeCanvas(core, offW, offH);
+    sizeCanvas(ambient, offW, offH);
     staticBg.clearRect(0, 0, offW, offH);
     paintLayer(staticBg, 1, false);
     paintLayer(staticBg, 2, false);
+    tintLayer(staticBg, '#A8A199');
     bakeCore();
+    ambient.clearRect(0, 0, offW, offH);
+    ambient.drawImage(staticBg.canvas, 0, 0, offW, offH);
+    ambient.drawImage(core.canvas, 0, 0, offW, offH);
     setLitReady(false);
     renderField();
     scheduleLitBake();
   }
 
   function renderField() {
+    needsRender = false;
     if (!vw || fcQ.matches) return;
     var bgX = px - BLEED, bgY = py - BLEED;
     ctx.clearRect(0, 0, vw, vh);
-    ctx.drawImage(staticBg.canvas, bgX, bgY, offW, offH);
-    ctx.drawImage(core.canvas, bgX, bgY, offW, offH);
+    if (dirtyCount) {
+      ctx.drawImage(staticBg.canvas, bgX, bgY, offW, offH);
+      ctx.drawImage(core.canvas, bgX, bgY, offW, offH);
+    } else {
+      ctx.drawImage(ambient.canvas, bgX, bgY, offW, offH);
+    }
     if (spotAlpha <= .002) return;
     bakeSprites();
     ctx.globalAlpha = spotAlpha;
@@ -1811,7 +1867,7 @@ try { (function () {
   var effectsOn = false, shown = false, touchId = null, onCard = false;
   var tx = 0, ty = 0, cx = 0, cy = 0, fx = 0, fy = 0, px = 0, py = 0;
   var spotAlpha = 0, speed = 0, last = 0, lastPointerAt = 0;
-  var ticking = false, frame = 0;
+  var ticking = false, frame = 0, needsRender = false, touchReport = 0;
 
   function markSpot() {
     var x = cx.toFixed(1), y = cy.toFixed(1);
@@ -1834,24 +1890,27 @@ try { (function () {
     spotAlpha = shown ? Math.min(1, spotAlpha + elapsed / 150) : Math.max(0, spotAlpha - elapsed / 300);
     var moving = false;
     if (shown) {
-      var k = 1 - Math.exp(-dt / 85);
-      var dx = (tx - cx) * k, dy = (ty - cy) * k;
-      cx += dx; cy += dy;
-      speed += (Math.hypot(dx, dy) / dt * 16 - speed) * (1 - Math.exp(-dt / 150));
-      var kf = 1 - Math.exp(-dt / 300);
+      if (touchId !== null) {
+        cx = tx; cy = ty;
+      } else {
+        var k = 1 - Math.exp(-dt / 38);
+        cx += (tx - cx) * k; cy += (ty - cy) * k;
+      }
+      speed += (Math.hypot(cx - oldX, cy - oldY) / dt * 16 - speed) * (1 - Math.exp(-dt / 150));
+      var kf = 1 - Math.exp(-dt / 180);
       fx += (tx - fx) * kf; fy += (ty - fy) * kf;
       moving = Math.abs(tx - cx) >= .2 || Math.abs(ty - cy) >= .2 ||
                Math.abs(tx - fx) >= vw / 240 || Math.abs(ty - fy) >= vh / 160 || speed >= .02;
       if (!moving) { cx = fx = tx; cy = fy = ty; speed = 0; }
       px = (0.5 - Math.min(1, Math.max(0, fx / vw))) * 12;
       py = (0.5 - Math.min(1, Math.max(0, fy / vh))) * 8;
-      markSpot();
-      if (touchId === null && fineQ.matches) positionOrb();
     }
 
-    var changed = shown ? advanceWave(now) : spotAlpha === 0 && restoreCore();
-    if (changed) bakeCore();
-    if (changed || oldAlpha !== spotAlpha || oldX !== cx || oldY !== cy || oldPx !== px || oldPy !== py) renderField();
+    var changed = shown && advanceWave(now);
+    if (changed && dirtyCount) bakeCore();
+    if (needsRender || changed || oldAlpha !== spotAlpha || oldX !== cx || oldY !== cy || oldPx !== px || oldPy !== py) {
+      renderField();
+    }
     if (moving || spotAlpha !== (shown ? 1 : 0) ||
         (shown && (wavePos >= 0 || dirtyCount || (litReady && waveArmed)))) {
       frame = requestAnimationFrame(tick);
@@ -1870,16 +1929,29 @@ try { (function () {
     if (!effectsOn || !vw) return;
     var touch = e.pointerType === 'touch';
     if (touch ? e.pointerId !== touchId : touchId !== null) return;
+    var moved = tx !== e.clientX || ty !== e.clientY;
+    if (moved) {
+      wavePos = -1;
+      if (restoreCore()) needsRender = true;
+    }
     tx = e.clientX; ty = e.clientY;
     var over = !!(e.target && e.target.closest && e.target.closest('.card'));
     var showOrb = !touch && fineQ.matches;
+    if (showOrb && (moved || !shown)) positionOrb();
     if (!shown) {
       cx = tx; cy = ty; speed = 0;
       shown = true;
       markSpot();
       field.dataset.spotActive = '1';
-      if (showOrb) positionOrb();
       if (spotAlpha > .002) renderField();
+    } else if (touch && moved) {
+      // Sample the touch position after input settles. Rendering follows every frame.
+      clearTimeout(touchReport);
+      touchReport = setTimeout(function () {
+        touchReport = 0;
+        field.dataset.spotX = tx.toFixed(1);
+        field.dataset.spotY = ty.toFixed(1);
+      }, 90);
     }
     if (mainEl.classList.contains('tracking') !== showOrb || onCard !== over) {
       onCard = over;
@@ -1892,16 +1964,19 @@ try { (function () {
 
   function releaseOrb() { orb.classList.remove('down'); }
   function hideOrb() {
+    if (touchReport) { clearTimeout(touchReport); touchReport = 0; }
     touchId = null;
     mainEl.classList.remove('tracking');
     releaseOrb();
     orb.style.opacity = '0';
     if (!shown) return;
     shown = false;
+    markSpot();
     field.dataset.spotActive = '0';
     speed = 0;
     waveFast = waveArmed = false;
     wavePos = -1;
+    if (restoreCore()) needsRender = true;
     startTick();
   }
 
@@ -1917,7 +1992,6 @@ try { (function () {
     frame = 0;
     spotAlpha = px = py = 0;
     fx = vw / 2; fy = vh / 2;
-    if (restoreCore()) bakeCore();
     setLitReady(false);
     lit.canvas.width = lit.canvas.height = 0;
     root.classList.remove('has-orb', 'has-field-effects');
@@ -1943,29 +2017,31 @@ try { (function () {
   // in two steps, with one core bake per batch and none while the hand moves.
   var STILL_MS = 250;
   var spiralLen = tracks[0].len, band = spiralLen * (2600 / 24073);
-  var colors = ['#C6BFB5', '#A8A199', '#A8A199', '#8F887F'];
+  var brightness = [1.18, 1, 1, .82];
+  var tokenGlyphs = TOKENS.map(graphemes), fillGlyphs = graphemes(FILL);
+  var glitchInventory = new Set(fillGlyphs);
+  tokenGlyphs.forEach(function (token) { token.forEach(function (glyph) { glitchInventory.add(glyph); }); });
   var wavePos = -1, waveAt = 0, waveFast = false, waveArmed = false, dirtyCount = 0;
 
   function junkGlyphs(count) {
     var glyphs = [];
     while (glyphs.length < count) {
-      var token = Math.random() < .72 ? TOKENS[(Math.random() * TOKENS.length) | 0] :
-                  FILL[(Math.random() * FILL.length) | 0];
-      glyphs = glyphs.concat(graphemes(token + (Math.random() < .35 ? ' ' : '')));
+      if (Math.random() < .72) glyphs = glyphs.concat(tokenGlyphs[(Math.random() * tokenGlyphs.length) | 0]);
+      else glyphs.push(fillGlyphs[(Math.random() * fillGlyphs.length) | 0]);
+      if (Math.random() < .35) glyphs.push(' ');
     }
     return glyphs.slice(0, count);
   }
 
   function restoreFragment(frag) {
-    frag.currentText = frag.original;
-    frag.currentFill = frag.fill;
+    frag.glitchGlyphs = null;
     frag.stage = 0;
     dirtyCount--;
   }
 
   function restoreCore() {
     if (!dirtyCount) return false;
-    fragments[0].forEach(function (frag) { if (frag.stage) restoreFragment(frag); });
+    visible[0].forEach(function (frag) { if (frag.stage) restoreFragment(frag); });
     return true;
   }
 
@@ -1991,16 +2067,16 @@ try { (function () {
     var changed = false;
     visible[0].forEach(function (frag) {
       if (!frag.stage && wavePos >= 0 && frag.start >= oldHead && frag.start < wavePos && Math.random() < .5) {
-        frag.currentText = junkGlyphs(frag.glyphs.length).join('');
-        frag.currentFill = colors[(Math.random() * colors.length) | 0];
+        frag.glitchGlyphs = junkGlyphs(frag.glyphs.length);
+        frag.brightness = brightness[(Math.random() * brightness.length) | 0];
         frag.stage = 1;
         dirtyCount++;
         changed = true;
       } else if (frag.stage === 1 && (wavePos < 0 || frag.end <= wavePos - band)) {
         var junk = junkGlyphs(frag.glyphs.length);
-        frag.currentText = frag.glyphs.map(function (glyph, i) {
+        frag.glitchGlyphs = frag.glyphs.map(function (glyph, i) {
           return Math.random() < .5 ? glyph : junk[i];
-        }).join('');
+        });
         frag.stage = 2;
         frag.decodeAt = now + 120;
         changed = true;
@@ -2015,20 +2091,60 @@ try { (function () {
 
   setLitReady(false);
   field.dataset.spotActive = '0';
-  relayout();
-  applyGates();
-  window.addEventListener('load', relayout);
+  lockMarkAndEye();
+  var waitingForFonts = false, resizeFrame = 0, resizeTimer = 0;
+  function layoutWhenReady() {
+    if (!waitingForFonts && !resizeTimer) relayout();
+  }
   // The hydrated SVG no longer requests its subsets through layout.
   if (document.fonts) {
-    document.fonts.load('400 12px "JetBrains Mono"', fontText).catch(function () {});
-    document.fonts.ready.then(function () { fontRevision++; relayout(); });
+    document.fonts.load('400 12px "JetBrains Mono"', 'AΩ→').catch(function () {});
+    if (document.fonts.status !== 'loaded') {
+      waitingForFonts = true;
+      var fontFallback = setTimeout(function () {
+        waitingForFonts = false;
+        layoutWhenReady();
+      }, 120);
+      document.fonts.ready.then(function () {
+        clearTimeout(fontFallback);
+        if (layoutKey) fontRevision++;
+        waitingForFonts = false;
+        lockMarkAndEye();
+        layoutWhenReady();
+      });
+    }
   }
-  window.addEventListener('resize', function () {
-    hideOrb();
+  layoutWhenReady();
+  applyGates();
+  window.addEventListener('load', function () {
+    if (waitingForFonts || resizeTimer) return;
+    lockMarkAndEye();
     relayout();
   });
+  var resizeWidth = window.innerWidth, resizeHeight = window.innerHeight, resizeDpr = window.devicePixelRatio;
+  window.addEventListener('resize', function () {
+    hideOrb();
+    if (resizeWidth === window.innerWidth && resizeHeight === window.innerHeight && resizeDpr === window.devicePixelRatio) return;
+    resizeWidth = window.innerWidth; resizeHeight = window.innerHeight; resizeDpr = window.devicePixelRatio;
+    if (!resizeFrame) {
+      resizeFrame = requestAnimationFrame(function () {
+        resizeFrame = 0;
+        lockMarkAndEye();
+      });
+    }
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      resizeTimer = 0;
+      if (resizeFrame) {
+        cancelAnimationFrame(resizeFrame);
+        resizeFrame = 0;
+        lockMarkAndEye();
+      }
+      layoutWhenReady();
+    }, 90);
+  });
   [fineQ, coarseQ, reduceQ, fcQ].forEach(function (query) {
-    function update() { relayout(); applyGates(); }
+    function update() { layoutWhenReady(); applyGates(); }
     if (query.addEventListener) query.addEventListener('change', update);
     else query.addListener(update);
   });
